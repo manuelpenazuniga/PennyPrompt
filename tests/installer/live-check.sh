@@ -20,8 +20,9 @@ SCRIPT_DIR="$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)"
 REPO_ROOT="$(CDPATH='' cd -- "${SCRIPT_DIR}/../.." && pwd)"
 INSTALLER="${REPO_ROOT}/scripts/install.sh"
 
-INSTALL_DIR="$(mktemp -d)/bin"
-trap 'rm -rf "$(dirname "$INSTALL_DIR")"' EXIT INT TERM
+WORK_DIR="$(mktemp -d)"
+INSTALL_DIR="${WORK_DIR}/bin"
+trap 'rm -rf "$WORK_DIR"' EXIT INT TERM
 
 echo "live installer check: ${PENNY_VERSION:-<newest published release>}"
 
