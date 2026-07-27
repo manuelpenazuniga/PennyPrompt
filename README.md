@@ -65,6 +65,7 @@ pennyprompt serve
 # 5. Point your agent at it
 export OPENAI_BASE_URL=http://localhost:8585/v1   # OpenAI-compatible clients (Codex, Cursor, Continue)
 export ANTHROPIC_BASE_URL=http://localhost:8585   # Anthropic SDKs and clients that honor the env var
+                                                  # (not OpenClaw — see the callout below)
 ```
 
 > ⚠️ **OpenClaw does not use `ANTHROPIC_BASE_URL` for agent turns.** Exporting it looks like it
@@ -259,9 +260,12 @@ proxy and declare the native Anthropic contract with `api: "anthropic-messages"`
   "models": {
     "providers": {
       "pennyprompt": {
-        "api": "anthropic-messages",
         "baseUrl": "http://localhost:8585",
-        "apiKey": "{env:ANTHROPIC_API_KEY}"
+        "apiKey": "${ANTHROPIC_API_KEY}",
+        "api": "anthropic-messages",
+        "models": [
+          { "id": "claude-sonnet-4-6", "name": "Claude Sonnet 4.6 (via PennyPrompt)" }
+        ]
       }
     }
   }
@@ -269,7 +273,8 @@ proxy and declare the native Anthropic contract with `api: "anthropic-messages"`
 ```
 
 Then select a model from that provider (e.g. `pennyprompt/claude-sonnet-4-6`) so agent turns are
-routed through the entry above.
+routed through the entry above. Credentials use OpenClaw's `${VAR}` environment interpolation — the
+key still goes to the provider, PennyPrompt only forwards it.
 
 **Verify the traffic actually arrives** — this is the step that catches a silent bypass:
 
