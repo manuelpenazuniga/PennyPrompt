@@ -142,6 +142,17 @@ Request B: RESERVE $3 est. → ($49+$3=$52 of $50, BLOCKED) → HTTP 402
 
 Blocks use **HTTP 402 (Payment Required)** with `"retryable": false` — agents auto-retry 429, but 402 tells them to stop and ask the human. Money is integer micros end-to-end: no floating-point drift, ever.
 
+Don't take our word for it — run the proof:
+
+```bash
+sh examples/concurrency-proof/run.sh
+# 10 simultaneous requests, budget sized for 8
+# → exactly 8 admitted, exactly 2 blocked with 402, every time
+```
+
+No API key and no provider calls: it runs against the mock provider in a throwaway directory, and
+it runs in CI on every push. [How it works and why it's deterministic](examples/concurrency-proof/README.md).
+
 ### 🎚️ Two Operating Modes
 
 | Mode | Behavior | On DB/ledger failure |
