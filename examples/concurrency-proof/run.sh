@@ -367,7 +367,7 @@ echo ""
 echo "Calibrating against this machine's tokenizer and pricebook…"
 calibrate
 echo "  reserved per request : ${RESERVED_MICROS} micros"
-echo "  settlement drift     : ${SETTLE_MICROS} micros/request"
+echo "  settlement drift     : ${SETTLE_MICROS} micros/request (signed; magnitude ${DRIFT_MICROS})"
 echo "  hard limit           : ${LIMIT_MICROS} micros (\$${LIMIT_USD})"
 echo "  headroom             : ${SLACK_MICROS} micros vs ${WORST_DRIFT} worst-case drift"
 echo ""
