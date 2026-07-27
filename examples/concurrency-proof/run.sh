@@ -59,6 +59,7 @@ need_cmd() {
 }
 need_cmd curl
 need_cmd sqlite3
+need_cmd awk
 
 WORK_ROOT="$(mktemp -d)"
 SERVER_PID=""
@@ -211,11 +212,19 @@ calibrate() {
   db="$(ledger_db "$CAL_HOME")"
   budget_id="$(sqlite3 "$db" "SELECT MIN(budget_id) FROM cost_ledger;")"
   RESERVED_MICROS="$(sqlite3 "$db" "SELECT amount_micros FROM cost_ledger WHERE entry_type='reserve' AND budget_id=${budget_id} LIMIT 1;")"
-  SETTLE_MICROS="$(sqlite3 "$db" "SELECT COALESCE(amount_micros, 0) FROM cost_ledger WHERE entry_type='reconcile' AND budget_id=${budget_id} LIMIT 1;")"
-  SETTLE_MICROS="${SETTLE_MICROS:-0}"
+  SETTLE_MICROS="$(sqlite3 "$db" "SELECT amount_micros FROM cost_ledger WHERE entry_type='reconcile' AND budget_id=${budget_id} LIMIT 1;")"
 
   [ -n "$RESERVED_MICROS" ] && [ "$RESERVED_MICROS" -gt 0 ] || {
     echo "error: calibration produced no reservation" >&2
+    exit 1
+  }
+
+  # An absent settlement row must not be read as "drift is zero". That would let
+  # the margin check pass while measuring nothing, which is the one failure this
+  # calibration exists to prevent.
+  [ -n "$SETTLE_MICROS" ] || {
+    echo "error: the calibration request never settled, so drift is unknown." >&2
+    echo "Refusing to size a budget from an unmeasured settlement." >&2
     exit 1
   }
 
@@ -238,7 +247,10 @@ calibrate() {
   fi
 
   LIMIT_MICROS=$((EXPECT_ADMITTED * RESERVED_MICROS + SLACK_MICROS))
-  LIMIT_USD="$(awk -v m="$LIMIT_MICROS" 'BEGIN { printf "%.6f", m / 1000000 }')"
+  # LC_ALL=C is required, not tidiness: printf("%f") honours LC_NUMERIC, so in a
+  # locale that uses a decimal comma this would emit `0,009154` and write invalid
+  # TOML.
+  LIMIT_USD="$(LC_ALL=C awk -v m="$LIMIT_MICROS" 'BEGIN { printf "%.6f", m / 1000000 }')"
 }
 
 # --- phase 2: the proof -----------------------------------------------------
@@ -257,11 +269,14 @@ run_round() {
   i=1
   while [ "$i" -le "$REQUESTS" ]; do
     (
+      # `|| true` keeps a transport-level curl failure from aborting the subshell
+      # under `set -e` before it records an outcome. A missing result file would
+      # otherwise crash the run instead of reporting a failed request.
       code="$(curl -s --max-time 30 -o "${results}/body-${i}" -w '%{http_code}' \
         -X POST "http://127.0.0.1:${PROXY_PORT}/v1/chat/completions" \
         -H 'content-type: application/json' \
-        -d "$(request_body)")"
-      echo "$code" > "${results}/code-${i}"
+        -d "$(request_body)" || true)"
+      echo "${code:-000}" > "${results}/code-${i}"
     ) &
     burst_pids="${burst_pids} $!"
     i=$((i + 1))
@@ -278,7 +293,7 @@ run_round() {
   bad_body=0
   i=1
   while [ "$i" -le "$REQUESTS" ]; do
-    code="$(cat "${results}/code-${i}")"
+    code="$(cat "${results}/code-${i}" 2>/dev/null || echo missing)"
     case "$code" in
       200)
         admitted=$((admitted + 1))
@@ -302,6 +317,11 @@ run_round() {
     esac
     i=$((i + 1))
   done
+
+  # Let the admitted requests settle before reading the ledger back. Reading too
+  # early would sample a total that is missing settlements, which would weaken the
+  # overspend check into one that can pass by looking away at the right moment.
+  sleep 1
 
   db="$(ledger_db "$round_home")"
   max_total="$(sqlite3 "$db" "SELECT COALESCE(MAX(running_total_micros), 0) FROM cost_ledger;")"
