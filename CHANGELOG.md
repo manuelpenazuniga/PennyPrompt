@@ -6,6 +6,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Fixed
+- Installer version resolution for prerelease-only repositories. `GET /releases/latest` ignores prereleases and returns 404 while every published cut is an alpha, so the unpinned `curl … | install.sh | sh` one-liner from the README failed outright (`curl: (56)`). The installer now falls back to the newest entry in the releases list (`#203`).
+
+### Added
+- Installer smoke checks (`#203`): `tests/installer/smoke.sh` runs the installer against a synthetic `file://` release with no network and no published release (pinned install, prerelease resolution, `releases/latest` preference, checksum-mismatch rejection, legacy-asset fallback), and `tests/installer/live-check.sh` exercises the real anonymous install path against the newest published release. Both are wired into CI — offline on Linux and macOS for every push, live on `main` and `workflow_dispatch`.
+- `PENNY_RELEASES_API` and `PENNY_DOWNLOAD_BASE_URL` installer endpoint overrides, so the installer can be exercised without publishing a release (`#203`).
+
 ## [v0.1.0-alpha.5] - 2026-07-12
 
 Compatibility & cost accuracy (Phase A). Makes the headline promise — "works with

@@ -84,6 +84,18 @@ Supported env vars:
 - `PENNY_INSTALL_DIR` (default: `~/.local/bin`)
 - `PENNY_REPO` (default: `manuelpenazuniga/PennyPrompt`)
 
+Endpoint overrides, used by the smoke check to run the installer against a
+synthetic local release (see below). Normal installs never set these:
+
+- `PENNY_RELEASES_API` (default: `https://api.github.com/repos/${PENNY_REPO}/releases`)
+- `PENNY_DOWNLOAD_BASE_URL` (default: `https://github.com/${PENNY_REPO}/releases/download`)
+
+Version resolution, when `PENNY_VERSION` is not set: the installer tries
+`GET /releases/latest` first and falls back to the newest entry in the releases
+list. The fallback is required, not defensive — `releases/latest` ignores
+prereleases and returns 404 while every published cut is an alpha (see "Release
+Maturity Policy" below), so without it the unpinned one-liner fails outright.
+
 Usage:
 
 ```bash
@@ -95,6 +107,38 @@ Pinned version:
 ```bash
 curl -fsSL https://raw.githubusercontent.com/manuelpenazuniga/PennyPrompt/main/scripts/install.sh | PENNY_VERSION=v0.1.0-alpha.3 sh
 ```
+
+## Installer Smoke Checks
+
+Two checks cover the installer path. Both are wired into CI and both are runnable
+locally without publishing anything.
+
+**Offline (hermetic).** Builds a synthetic release — stub binary, tarball, and
+`.sha256` packaged exactly the way `release.yml` packages a real one — and points
+the installer at it over `file://`. No network, no published release:
+
+```bash
+sh tests/installer/smoke.sh
+```
+
+Covers: a pinned version installs a runnable binary and the legacy symlink;
+version resolution falls back to the releases list when `releases/latest` 404s;
+`releases/latest` is preferred when a full release exists; a tampered archive
+fails checksum verification and installs nothing; a pre-rename tag falls back to
+the legacy `penny-cli` asset. Runs on Linux and macOS in CI, since target
+detection and `shasum`/`sha256sum` selection are host-dependent.
+
+**Live (network).** Runs the real anonymous user path against the newest
+published release — resolve, download, verify checksum, install, execute:
+
+```bash
+sh tests/installer/live-check.sh
+PENNY_VERSION=v0.1.0-alpha.5 sh tests/installer/live-check.sh   # pin a tag
+```
+
+This job runs on `main` and via `workflow_dispatch`, not on pull requests, so a
+GitHub API or release hiccup cannot block an unrelated code change. Run it
+against the new tag as part of the artifact verification gate after publishing.
 
 ## Release Maturity Policy
 
