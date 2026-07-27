@@ -7,9 +7,28 @@ This list documents current constraints as of July 12, 2026.
 - The proxy accepts the **OpenAI-compatible** `POST /v1/chat/completions` surface plus
   `GET /v1/models`.
 - **Resolved (July 12, 2026, `#207`):** native Anthropic ingress (`POST /v1/messages`) is now
-  implemented — Anthropic-native agents (OpenClaw, claw-code, Claude-family SDKs) connect with
-  `ANTHROPIC_BASE_URL=http://localhost:8585` and zero translation, including streaming and tool
-  use. The response shape returned matches the ingress contract (Anthropic in → Anthropic out).
+  implemented — Anthropic-native agents (OpenClaw, claw-code, Claude-family SDKs) reach the proxy
+  with zero translation, including streaming and tool use. The response shape returned matches the
+  ingress contract (Anthropic in → Anthropic out).
+
+## Agent Insertion Point
+
+- **`ANTHROPIC_BASE_URL` is not a universal switch.** It works for Anthropic SDKs and clients that
+  read it, but **OpenClaw ignores it for agent turns**
+  ([openclaw#7821](https://github.com/openclaw/openclaw/pull/7821) closed unmerged,
+  [openclaw#56679](https://github.com/openclaw/openclaw/issues/56679) reproduces the bypass). The
+  failure is silent: the agent connects directly to the provider and PennyPrompt records nothing.
+  OpenClaw must be pointed at the proxy through its config-level provider entry
+  (`models.providers.<id>.baseUrl` with `api: "anthropic-messages"`) — see the README's
+  "Connecting OpenClaw" section.
+- Whichever insertion point an agent uses, verify it with `pennyprompt tail` before trusting the
+  guardrail: no line in `tail` means no enforcement.
+- Per-agent verification status (OpenClaw, Claude Code, opencode, Codex CLI) is tracked in `#243`
+  and will be published as `docs/COMPATIBILITY.md`. Until then, treat any agent not listed as
+  verified in the README compatibility table as unverified.
+- OpenClaw documents that custom provider routes may skip `service_tier` selection and some native
+  prompt-caching behavior. The proxy forwards `/v1/messages` bodies unmodified, but the measured
+  effect on cache hit rate behind a proxy is pending verification in `#243`.
 
 ## Cost Accuracy
 

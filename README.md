@@ -63,9 +63,14 @@ pennyprompt doctor
 pennyprompt serve
 
 # 5. Point your agent at it
-export OPENAI_BASE_URL=http://localhost:8585/v1   # OpenAI-compatible clients
-export ANTHROPIC_BASE_URL=http://localhost:8585   # native Anthropic clients (OpenClaw, claw-code)
+export OPENAI_BASE_URL=http://localhost:8585/v1   # OpenAI-compatible clients (Codex, Cursor, Continue)
+export ANTHROPIC_BASE_URL=http://localhost:8585   # Anthropic SDKs and clients that honor the env var
 ```
+
+> ⚠️ **OpenClaw does not use `ANTHROPIC_BASE_URL` for agent turns.** Exporting it looks like it
+> worked but the agent still connects directly to the provider, so nothing reaches PennyPrompt.
+> Configure the base URL at the config level instead — see
+> [Connecting OpenClaw](#connecting-openclaw) below.
 
 Your agent works exactly the same. You control the spend. First report in minutes:
 
@@ -230,11 +235,59 @@ PennyPrompt speaks both the OpenAI chat completions API and the native Anthropic
 | Codex | `OPENAI_BASE_URL=http://localhost:8585/v1` |
 | Cursor | Settings → Models → Base URL → `http://localhost:8585/v1` |
 | Continue | `config.json` → `apiBase` → `http://localhost:8585/v1` |
-| OpenClaw / claw-code | `ANTHROPIC_BASE_URL=http://localhost:8585` — native `/v1/messages` ingress, zero translation |
+| OpenClaw | Config-level provider `baseUrl` — **not** `ANTHROPIC_BASE_URL`. See [Connecting OpenClaw](#connecting-openclaw) |
+| claw-code | `ANTHROPIC_BASE_URL=http://localhost:8585` — native `/v1/messages` ingress, zero translation (env-var honoring not yet re-verified, see [#243](https://github.com/manuelpenazuniga/PennyPrompt/issues/243)) |
 | NadirClaw | Chain: Agent → NadirClaw → PennyPrompt → Provider |
 | curl / SDKs | OpenAI `http://localhost:8585/v1/chat/completions` or Anthropic `http://localhost:8585/v1/messages` |
 
 > **Inbound contracts:** the proxy accepts both the **OpenAI-compatible** `POST /v1/chat/completions` surface and the **native Anthropic** `POST /v1/messages` surface (streaming and tool use), so Anthropic-native agents connect with zero translation. Prompt-cache tokens are accounted with dedicated cache-read/cache-write rates, so reported cost matches the provider invoice on cache-heavy workloads. All current constraints: [docs/LIMITATIONS.md](docs/LIMITATIONS.md).
+
+### Connecting OpenClaw
+
+OpenClaw **ignores `ANTHROPIC_BASE_URL` for agent turns** — the env-var override was proposed in
+[openclaw#7821](https://github.com/openclaw/openclaw/pull/7821) and closed unmerged, and
+[openclaw#56679](https://github.com/openclaw/openclaw/issues/56679) reproduces the agent connecting
+straight to the provider despite the variable being set. Exporting it produces a *silent* bypass:
+the agent works, and PennyPrompt records nothing.
+
+The supported insertion point is the provider entry in the OpenClaw config
+([model-providers docs](https://docs.openclaw.ai/concepts/model-providers)) — set `baseUrl` to the
+proxy and declare the native Anthropic contract with `api: "anthropic-messages"`:
+
+```json
+{
+  "models": {
+    "providers": {
+      "pennyprompt": {
+        "api": "anthropic-messages",
+        "baseUrl": "http://localhost:8585",
+        "apiKey": "{env:ANTHROPIC_API_KEY}"
+      }
+    }
+  }
+}
+```
+
+Then select a model from that provider (e.g. `pennyprompt/claude-sonnet-4-6`) so agent turns are
+routed through the entry above.
+
+**Verify the traffic actually arrives** — this is the step that catches a silent bypass:
+
+```bash
+pennyprompt tail            # terminal A: leave running
+# terminal B: send one prompt from OpenClaw, then watch terminal A
+```
+
+A line for the request must appear in `tail`. If nothing appears, the agent is still bypassing the
+proxy — recheck that the model you selected belongs to the provider entry you configured. You can
+confirm the same thing after the fact with `pennyprompt report summary --since 10m`.
+
+> **Caveat (pending verification in [#243](https://github.com/manuelpenazuniga/PennyPrompt/issues/243)):**
+> OpenClaw's documentation warns that custom provider routes may skip `service_tier` selection and
+> some native prompt-caching behavior. PennyPrompt forwards `/v1/messages` bodies unmodified and
+> accounts cache tokens when the provider reports them, but the end-to-end effect on cache hit rate
+> behind a proxy is not yet verified — the compatibility matrix (#243) will record the measured
+> result.
 
 ## 🛠️ Configuration
 
