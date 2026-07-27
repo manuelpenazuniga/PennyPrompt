@@ -12,6 +12,7 @@ LEGACY_BIN_NAME="penny-cli"
 # exercised against a synthetic local release without publishing anything —
 # see tests/installer/smoke.sh.
 RELEASES_API="${PENNY_RELEASES_API:-https://api.github.com/repos/${REPO}/releases}"
+LATEST_RELEASE_API="${PENNY_LATEST_RELEASE_API:-${RELEASES_API}/latest}"
 DOWNLOAD_BASE_URL="${PENNY_DOWNLOAD_BASE_URL:-https://github.com/${REPO}/releases/download}"
 
 need_cmd() {
@@ -63,7 +64,7 @@ resolve_version() {
   # "Release Maturity Policy" in docs/RELEASE.md). Fall back to the releases list,
   # which is ordered newest-first and does include prereleases.
   version=""
-  if latest_json="$(curl -fsSL "${RELEASES_API}/latest" 2>/dev/null)"; then
+  if latest_json="$(curl -fsSL "${LATEST_RELEASE_API}" 2>/dev/null)"; then
     version="$(printf '%s\n' "$latest_json" | first_tag_name)"
   fi
 

@@ -88,7 +88,12 @@ Endpoint overrides, used by the smoke check to run the installer against a
 synthetic local release (see below). Normal installs never set these:
 
 - `PENNY_RELEASES_API` (default: `https://api.github.com/repos/${PENNY_REPO}/releases`)
+- `PENNY_LATEST_RELEASE_API` (default: `${PENNY_RELEASES_API}/latest`)
 - `PENNY_DOWNLOAD_BASE_URL` (default: `https://github.com/${PENNY_REPO}/releases/download`)
+
+The list and latest endpoints are overridable independently so the smoke check can
+make one reachable and the other not, and thereby assert which one the installer
+preferred.
 
 Version resolution, when `PENNY_VERSION` is not set: the installer tries
 `GET /releases/latest` first and falls back to the newest entry in the releases

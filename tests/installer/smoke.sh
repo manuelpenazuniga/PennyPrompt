@@ -3,9 +3,9 @@
 #
 # Builds a synthetic release (stub binary, tarball, checksum, releases JSON) in a
 # temporary directory and points the installer at it over file:// using the
-# PENNY_DOWNLOAD_BASE_URL and PENNY_RELEASES_API hooks. Nothing is downloaded and
-# no release has to be published, so this runs in CI on every push and locally
-# before a release.
+# PENNY_DOWNLOAD_BASE_URL, PENNY_RELEASES_API and PENNY_LATEST_RELEASE_API hooks.
+# Nothing is downloaded and no release has to be published, so this runs in CI on
+# every push and locally before a release.
 #
 # Usage:
 #   sh tests/installer/smoke.sh
@@ -103,10 +103,40 @@ write_releases_list() {
   } > "$dest"
 }
 
+# Run the installer with every PENNY_* input cleared and only the ones passed as
+# arguments set, e.g.:
+#
+#   run_installer PENNY_VERSION=v1.2.3 PENNY_INSTALL_DIR="$dir"
+#
+# Configuration is passed through `env` rather than as a `VAR=x run_installer`
+# prefix on purpose. Prefix assignments on a *function* call persist in the
+# caller's environment in some POSIX shells (macOS /bin/sh does this; dash does
+# not), which would let a PENNY_VERSION from one case bleed into the next — and a
+# leaked PENNY_VERSION makes the version-resolution cases pass without ever
+# exercising resolution. Clearing explicitly makes that failure mode impossible
+# rather than merely unobserved.
 run_installer() {
-  # Runs the installer with a clean environment except for the vars we pass.
-  # Returns its exit status; output is captured to $WORK_ROOT/last-output.
-  ( sh "$INSTALLER" ) > "${WORK_ROOT}/last-output" 2>&1
+  # Refuse to run without both redirections. Because this function clears the
+  # environment, a case that forgets to pass them would not fail — it would
+  # silently install the real published release into the real default directory.
+  case "$*" in
+    *PENNY_DOWNLOAD_BASE_URL=*) ;;
+    *)
+      echo "internal error: run_installer needs PENNY_DOWNLOAD_BASE_URL (refusing to hit the network)" >&2
+      return 2
+      ;;
+  esac
+  case "$*" in
+    *PENNY_INSTALL_DIR=*) ;;
+    *)
+      echo "internal error: run_installer needs PENNY_INSTALL_DIR (refusing to write outside the temp dir)" >&2
+      return 2
+      ;;
+  esac
+
+  env -u PENNY_VERSION -u PENNY_RELEASES_API -u PENNY_DOWNLOAD_BASE_URL \
+      -u PENNY_INSTALL_DIR -u PENNY_REPO -u PENNY_LATEST_RELEASE_API \
+      "$@" sh "$INSTALLER" > "${WORK_ROOT}/last-output" 2>&1
 }
 
 TARGET="$(detect_target)"
@@ -121,10 +151,10 @@ case_pinned_version_installs() {
   installdir="${WORK_ROOT}/c1/bin"
   make_release "$downloads" "v9.9.9-smoke" "$TARGET" "pennyprompt"
 
-  if ! PENNY_VERSION="v9.9.9-smoke" \
+  if ! run_installer \
+       PENNY_VERSION="v9.9.9-smoke" \
        PENNY_INSTALL_DIR="$installdir" \
-       PENNY_DOWNLOAD_BASE_URL="file://${downloads}" \
-       run_installer; then
+       PENNY_DOWNLOAD_BASE_URL="file://${downloads}"; then
     fail "$name" "installer exited non-zero: $(cat "${WORK_ROOT}/last-output")"
     return
   fi
@@ -165,16 +195,17 @@ case_resolves_latest_prerelease() {
   api="${WORK_ROOT}/c2/api"
   mkdir -p "$api"
 
-  # No `${api}/releases/latest` file exists, so curl fails on it exactly as the
+  # No `${api}/latest` file is created, so curl fails on it exactly the way the
   # real API 404s for a prerelease-only repo.
-  write_releases_list "${api}/releases" "v9.9.9-smoke" "v9.9.8-smoke"
+  write_releases_list "${api}/list" "v9.9.9-smoke" "v9.9.8-smoke"
   make_release "$downloads" "v9.9.9-smoke" "$TARGET" "pennyprompt"
   make_release "$downloads" "v9.9.8-smoke" "$TARGET" "pennyprompt"
 
-  if ! PENNY_INSTALL_DIR="$installdir" \
-       PENNY_RELEASES_API="file://${api}/releases" \
-       PENNY_DOWNLOAD_BASE_URL="file://${downloads}" \
-       run_installer; then
+  if ! run_installer \
+       PENNY_INSTALL_DIR="$installdir" \
+       PENNY_RELEASES_API="file://${api}/list" \
+       PENNY_LATEST_RELEASE_API="file://${api}/latest" \
+       PENNY_DOWNLOAD_BASE_URL="file://${downloads}"; then
     fail "$name" "installer exited non-zero: $(cat "${WORK_ROOT}/last-output")"
     return
   fi
@@ -187,23 +218,28 @@ case_resolves_latest_prerelease() {
 }
 
 # ---------------------------------------------------------------------------
-# Case 3: when a full release does exist, `releases/latest` is preferred over the
-# list, so promoting a stable cut keeps working.
+# Case 3: when a full release exists, `releases/latest` wins over the list, so
+# promoting a stable cut keeps working. The list deliberately advertises a *newer*
+# prerelease than `latest` — otherwise both sources agree and the case would prove
+# only that resolution happened, not which source was preferred.
 # ---------------------------------------------------------------------------
 case_prefers_releases_latest() {
-  name="prefers releases/latest when a full release exists"
+  name="prefers releases/latest over a newer prerelease in the list"
   downloads="${WORK_ROOT}/c3/downloads"
   installdir="${WORK_ROOT}/c3/bin"
-  api="${WORK_ROOT}/c3/api/releases"
+  api="${WORK_ROOT}/c3/api"
   mkdir -p "$api"
 
   printf '{"tag_name": "v9.9.7-smoke", "prerelease": false}\n' > "${api}/latest"
+  write_releases_list "${api}/list" "v9.9.9-smoke" "v9.9.7-smoke"
   make_release "$downloads" "v9.9.7-smoke" "$TARGET" "pennyprompt"
+  make_release "$downloads" "v9.9.9-smoke" "$TARGET" "pennyprompt"
 
-  if ! PENNY_INSTALL_DIR="$installdir" \
-       PENNY_RELEASES_API="file://${api}" \
-       PENNY_DOWNLOAD_BASE_URL="file://${downloads}" \
-       run_installer; then
+  if ! run_installer \
+       PENNY_INSTALL_DIR="$installdir" \
+       PENNY_RELEASES_API="file://${api}/list" \
+       PENNY_LATEST_RELEASE_API="file://${api}/latest" \
+       PENNY_DOWNLOAD_BASE_URL="file://${downloads}"; then
     fail "$name" "installer exited non-zero: $(cat "${WORK_ROOT}/last-output")"
     return
   fi
@@ -211,6 +247,7 @@ case_prefers_releases_latest() {
   actual="$("${installdir}/pennyprompt")"
   case "$actual" in
     *"v9.9.7-smoke"*) pass "$name" ;;
+    *"v9.9.9-smoke"*) fail "$name" "took the newer prerelease from the list instead of releases/latest" ;;
     *) fail "$name" "expected v9.9.7-smoke, binary printed: ${actual}" ;;
   esac
 }
@@ -229,10 +266,10 @@ case_rejects_tampered_archive() {
   # Corrupt the archive after the checksum file was written.
   printf 'tampered' >> "${downloads}/v9.9.6-smoke/pennyprompt-v9.9.6-smoke-${TARGET}.tar.gz"
 
-  if PENNY_VERSION="v9.9.6-smoke" \
+  if run_installer \
+     PENNY_VERSION="v9.9.6-smoke" \
      PENNY_INSTALL_DIR="$installdir" \
-     PENNY_DOWNLOAD_BASE_URL="file://${downloads}" \
-     run_installer; then
+     PENNY_DOWNLOAD_BASE_URL="file://${downloads}"; then
     fail "$name" "installer succeeded on a tampered archive"
     return
   fi
@@ -256,10 +293,10 @@ case_legacy_asset_fallback() {
   installdir="${WORK_ROOT}/c5/bin"
   make_release "$downloads" "v0.0.1-legacy-smoke" "$TARGET" "penny-cli"
 
-  if ! PENNY_VERSION="v0.0.1-legacy-smoke" \
+  if ! run_installer \
+       PENNY_VERSION="v0.0.1-legacy-smoke" \
        PENNY_INSTALL_DIR="$installdir" \
-       PENNY_DOWNLOAD_BASE_URL="file://${downloads}" \
-       run_installer; then
+       PENNY_DOWNLOAD_BASE_URL="file://${downloads}"; then
     fail "$name" "installer exited non-zero: $(cat "${WORK_ROOT}/last-output")"
     return
   fi
