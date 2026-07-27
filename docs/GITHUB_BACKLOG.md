@@ -246,7 +246,7 @@ code lands.
 
 | Gap | Impact | Tracked by |
 |-----|--------|-----------|
-| ~~No native Anthropic `/v1/messages` ingress~~ **Resolved (`#207`, alpha.5)** | Native Anthropic agents connect with `ANTHROPIC_BASE_URL` and zero translation | `#207` merged; docs `#210` |
+| ~~No native Anthropic `/v1/messages` ingress~~ **Resolved (`#207`, alpha.5)** | Native Anthropic agents reach the proxy with zero translation. Insertion point is per-agent: `ANTHROPIC_BASE_URL` for clients that read it, config-level `models.providers.<id>.baseUrl` for OpenClaw (`#245`) | `#207` merged; docs `#210`, `#245` |
 | ~~Prompt-cache tokens not accounted~~ **Resolved (`#208`, alpha.5)** | Cache read/write tokens priced with dedicated rates; cost matches cache-heavy invoices | `#208` merged; docs `#210` |
 | Admin plane has no authentication | Any local process reaching the admin port can read reports and mutate budgets (mitigated: documented local-only) | `#221` |
 | Detector state is in-memory | Paused/awaiting-approval sessions do not survive a `serve` restart | `#224` |
