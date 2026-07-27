@@ -8,6 +8,12 @@ INSTALL_DIR="${PENNY_INSTALL_DIR:-${HOME:-$PWD}/.local/bin}"
 # that legacy asset name so pinned older tags stay installable.
 BIN_NAME="pennyprompt"
 LEGACY_BIN_NAME="penny-cli"
+# Endpoint overrides. These default to GitHub and exist so the installer can be
+# exercised against a synthetic local release without publishing anything —
+# see tests/installer/smoke.sh.
+RELEASES_API="${PENNY_RELEASES_API:-https://api.github.com/repos/${REPO}/releases}"
+LATEST_RELEASE_API="${PENNY_LATEST_RELEASE_API:-${RELEASES_API}/latest}"
+DOWNLOAD_BASE_URL="${PENNY_DOWNLOAD_BASE_URL:-https://github.com/${REPO}/releases/download}"
 
 need_cmd() {
   if ! command -v "$1" >/dev/null 2>&1; then
@@ -40,16 +46,37 @@ detect_arch() {
   esac
 }
 
+# Read the first "tag_name" value out of a GitHub releases payload. Splitting on
+# `,` and `{` first keeps the greedy `.*` from skipping to the last tag_name when
+# the API returns compact (single-line) JSON.
+first_tag_name() {
+  tr ',{' '\n\n' | sed -n 's/.*"tag_name":[[:space:]]*"\([^"]*\)".*/\1/p' | head -n 1
+}
+
 resolve_version() {
   if [ -n "${PENNY_VERSION:-}" ]; then
     echo "$PENNY_VERSION"
     return
   fi
 
-  latest_json="$(curl -fsSL "https://api.github.com/repos/${REPO}/releases/latest")"
-  version="$(echo "$latest_json" | sed -n 's/.*"tag_name":[[:space:]]*"\([^"]*\)".*/\1/p' | head -n 1)"
+  # `GET /releases/latest` only considers full releases, so it 404s while the repo
+  # has published nothing but prereleases — which is the intended alpha policy (see
+  # "Release Maturity Policy" in docs/RELEASE.md). Fall back to the releases list,
+  # which is ordered newest-first and does include prereleases.
+  version=""
+  if latest_json="$(curl -fsSL "${LATEST_RELEASE_API}" 2>/dev/null)"; then
+    version="$(printf '%s\n' "$latest_json" | first_tag_name)"
+  fi
+
   if [ -z "$version" ]; then
-    echo "error: unable to resolve latest release tag from GitHub API" >&2
+    if list_json="$(curl -fsSL "${RELEASES_API}" 2>/dev/null)"; then
+      version="$(printf '%s\n' "$list_json" | first_tag_name)"
+    fi
+  fi
+
+  if [ -z "$version" ]; then
+    echo "error: unable to resolve a release tag from ${RELEASES_API}" >&2
+    echo "hint: pin an explicit version, e.g. PENNY_VERSION=v0.1.0-alpha.5" >&2
     exit 1
   fi
   echo "$version"
@@ -79,7 +106,7 @@ main() {
   target="${arch}-${os}"
   version="$(resolve_version)"
 
-  base_url="https://github.com/${REPO}/releases/download/${version}"
+  base_url="${DOWNLOAD_BASE_URL}/${version}"
   tmp_dir="$(mktemp -d)"
   trap 'rm -rf "$tmp_dir"' EXIT INT TERM
 

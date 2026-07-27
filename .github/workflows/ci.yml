@@ -45,3 +45,39 @@ jobs:
 
       - name: Cargo fmt
         run: cargo fmt --all -- --check
+
+  installer:
+    name: Installer Smoke
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        # The installer is a POSIX sh script whose behavior depends on the host
+        # (uname target detection, shasum vs sha256sum), so exercise both OSes.
+        os: [ubuntu-latest, macos-latest]
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Installer smoke check (offline, synthetic release)
+        run: sh tests/installer/smoke.sh
+
+  installer-live:
+    name: Installer Smoke (live prerelease)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    # Network-dependent: resolves and installs the newest published release from
+    # the GitHub API. Kept off the PR path so a release/API hiccup cannot block a
+    # code change; runs on main and on demand, which is what the release gate needs.
+    if: ${{ github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/main') }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      # Deliberately unauthenticated: this must exercise the same anonymous path a
+      # real user hits from `curl ... | sh`, not a token-privileged variant.
+      - name: Install newest published release and run it
+        run: sh tests/installer/live-check.sh

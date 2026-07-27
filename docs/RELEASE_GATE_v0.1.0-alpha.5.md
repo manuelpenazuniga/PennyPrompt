@@ -128,7 +128,27 @@ shasum -a 256 -c pennyprompt-v0.1.0-alpha.5-x86_64-unknown-linux-gnu.sha256
 - [ ] Release has target archives and per-target `.sha256` files (`pennyprompt-*` naming).
 - [ ] `CHECKSUMS.txt` is present.
 - [ ] All target checksums verify locally.
-- [ ] A pinned pre-rename tag (`PENNY_VERSION=v0.1.0-alpha.3`) still installs via the legacy `penny-cli-*` asset fallback.
+- [x] A pinned pre-rename tag (`PENNY_VERSION=v0.1.0-alpha.3`) still installs via the legacy `penny-cli-*` asset fallback.
+- [ ] `PENNY_VERSION=v0.1.0-alpha.5 sh tests/installer/live-check.sh` passes against the published tag.
+
+### Installer Path Gate (`#203`)
+
+- [x] Offline installer smoke check exists and passes: `sh tests/installer/smoke.sh` (5 cases).
+- [x] Offline check runs in CI on Linux and macOS (`Installer Smoke` job).
+- [x] Live check exists (`tests/installer/live-check.sh`), runs on `main` and via `workflow_dispatch`.
+- [x] Unpinned install (`curl … | sh`) resolves the newest **prerelease**.
+
+Evidence (2026-07-27):
+- Before the fix, the unpinned installer failed with `curl: (56) … 404` because `GET /releases/latest`
+  excludes prereleases and this repo has published only prereleases — the README's headline one-liner
+  did not work. Reproduced on `main` at `3de8f55`.
+- After the fix, `PENNY_INSTALL_DIR=… sh scripts/install.sh` resolved `v0.1.0-alpha.3`, verified the
+  checksum (`penny-cli-v0.1.0-alpha.3-aarch64-apple-darwin.tar.gz: OK`), installed, and the binary
+  reported `pennyprompt 0.1.0-alpha.3`. Because alpha.3 predates the rename, this simultaneously
+  exercised the legacy-asset fallback above.
+- `sh tests/installer/smoke.sh` → `5 case(s), 0 failure(s)` on `aarch64-apple-darwin`.
+- The prerelease-resolution case was verified to **fail** against the pre-fix `resolve_version` and pass
+  after it, so it is a real regression guard rather than a test that cannot fail.
 
 ## 9. Publish Decision
 
