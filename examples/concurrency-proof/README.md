@@ -15,10 +15,10 @@ sh examples/concurrency-proof/run.sh
   hard limit           : 9154 micros ($0.009154)
 
   Request 8 fits at worst 8643 <= 9154 micros.
-  Request 9 needs at best 9693 > 9154 micros.
+  Request 9 needs at best 9666 > 9154 micros.
   The outcome therefore cannot depend on execution order.
 
-  round 1: 8 admitted, 2 blocked (402), peak ledger 8640 / 9154 micros
+  round 1: 8 admitted, 2 blocked (402), peak in flight 4, peak ledger 8640 / 9154 micros
 
 PASS: 1 round(s), exactly 8 admitted and 2 blocked every time.
 No ledger entry ever exceeded the hard limit.
@@ -61,6 +61,9 @@ Each round runs against a fresh database and asserts:
 3. Every 402 body carries `"type":"budget_exceeded"` and `"retryable":false`.
 4. **No** request returns 429.
 5. No ledger row's running total ever exceeds the hard limit.
+6. Exactly `N-2` requests hold a reservation in the ledger — a refused request leaves none behind,
+   an admitted one does not hold two.
+7. **At least two requests were genuinely in flight at the same time.**
 
 Assertions 3 and 4 matter as much as the count. `402 Payment Required` states a fact about money;
 `429 Too Many Requests` tells the client to try again shortly, which turns a budget stop into a
@@ -73,6 +76,23 @@ detector — sixteen identical prompts is exactly what content-similarity detect
 catch — and the run returned the right *number* of 402s for entirely the wrong reason. Checking the
 body is what caught it. The detector is switched off in the generated config so this test measures
 the ledger and nothing else.
+
+Assertion 7 exists for a subtler version of the same trap. Everything above is deliberately
+order-independent, which means it would all pass unchanged if the requests were served strictly one
+after another — a budget test wearing a concurrency test's name. So the script parses the server's
+own structured log, reconstructs when each request started and finished, and reports the peak number
+in flight; a round where nothing overlapped fails. This was checked by forcing the burst to run
+serially: the counts still came out 8 and 2, and assertion 7 caught it:
+
+```
+round 1: 8 admitted, 2 blocked (402), peak in flight 1, peak ledger 8640 / 9154 micros
+FAIL: no two requests were ever in flight at once (peak 1) — nothing concurrent was tested
+```
+
+The threshold is two rather than `N`, so a loaded CI runner cannot turn a real guarantee into a
+flaky failure. The measured peak is printed on every round, so a weak run is visible instead of
+quietly accepted — on the machine this was developed on, a 10-request burst overlapped 3 to 4 and a
+16-request burst overlapped 10 to 12.
 
 ## Why it is deterministic and not merely lucky
 
@@ -87,8 +107,10 @@ The script removes the coin flip instead of hoping it lands the same way twice:
   settlement to a rounding error — about **3 micros against a 1077-micro reservation**, 0.3%.
 - The limit is set to `(N-2) x reservation + reservation/2`. The half-reservation of headroom is far
   larger than the worst-case total drift, and far smaller than one whole reservation.
-- So request `N-2` fits even if every settlement lands first, and request `N-1` fails to fit even if
-  none of them do. Both bounds are printed before the run.
+- So request `N-2` fits even in its worst case, and request `N-1` fails to fit even in its best one.
+  Each bound carries the drift in the direction that hurts it: settlements can only push the admitted
+  request up (`(N-2)R + drift`), and can only pull the refused request down (`(N-1)R - drift`). Both
+  are printed before the run.
 
 Those numbers are **measured on your machine at startup**, not hard-coded — the estimate depends on
 the tokenizer and the pricebook, and both can change. If the measured drift is ever too large for

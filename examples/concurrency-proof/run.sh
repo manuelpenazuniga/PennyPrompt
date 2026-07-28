@@ -117,7 +117,19 @@ start_server() {
   server_home="$1"
   mkdir -p "${server_home}/.local/share/pennyprompt" "${server_home}/.config/pennyprompt"
 
-  HOME="$server_home" "$BIN" serve --mock \
+  # Refuse to start if something is already listening. Readiness below is decided
+  # by an admin health probe, and a pre-existing instance answers it happily — the
+  # run would then talk to a stranger's proxy, read an empty database of its own,
+  # and report nonsense. Fail with an explanation instead.
+  if curl -fsS --max-time 2 "http://127.0.0.1:${ADMIN_PORT}/admin/health" >/dev/null 2>&1; then
+    echo "error: something is already serving 127.0.0.1:${ADMIN_PORT}." >&2
+    echo "Stop it, or pick free ports with PENNY_PROXY_PORT / PENNY_ADMIN_PORT." >&2
+    exit 1
+  fi
+
+  # --json-log so the overlap check below can parse the server's own record of
+  # when each request started and finished, rather than trusting the client.
+  HOME="$server_home" "$BIN" --json-log serve --mock \
     --proxy-bind "127.0.0.1:${PROXY_PORT}" \
     --admin-bind "127.0.0.1:${ADMIN_PORT}" \
     > "${server_home}/serve.log" 2>&1 &
@@ -125,6 +137,13 @@ start_server() {
 
   waited=0
   while [ "$waited" -lt 100 ]; do
+    # A bind failure is reported on stdout while the process may still be alive,
+    # so check the log as well as the pid.
+    if grep -q "Address already in use" "${server_home}/serve.log" 2>/dev/null; then
+      echo "error: the proxy could not bind its port" >&2
+      cat "${server_home}/serve.log" >&2
+      exit 1
+    fi
     if curl -fsS "http://127.0.0.1:${ADMIN_PORT}/admin/health" >/dev/null 2>&1; then
       return 0
     fi
@@ -187,6 +206,34 @@ EOF
 
 ledger_db() {
   echo "$1/.local/share/pennyprompt/penny.db"
+}
+
+# Peak number of requests the server had in flight at once, derived from its own
+# structured log: every `received` opens a span and every `completed`/`failed`
+# closes one, so sweeping those events in time order gives the true maximum.
+#
+# This exists because the rest of the proof is deliberately order-independent —
+# which means it would pass unchanged if the requests were served one after
+# another. Without this measurement the example asserts a budget guarantee while
+# only claiming to assert a concurrency one.
+peak_in_flight() {
+  # $1 = path to a --json-log server log
+  awk '
+    {
+      if (match($0, /"timestamp":"[^"]+"/) == 0) next
+      ts = substr($0, RSTART + 13, RLENGTH - 14)
+      t = ((substr(ts, 12, 2) * 3600) + (substr(ts, 15, 2) * 60) + substr(ts, 18, 2)) * 1000000 \
+          + substr(ts, 21, 6)
+
+      if (match($0, /"message":"[^"]+"/) == 0) next
+      msg = substr($0, RSTART + 11, RLENGTH - 12)
+
+      if (msg == "received") print t, 1
+      else if (msg == "completed" || msg == "failed") print t, -1
+    }
+  ' "$1" \
+    | sort -n -k1,1 -k2,2 \
+    | awk '{ c += $2; if (c > peak) peak = c } END { print peak + 0 }'
 }
 
 # --- phase 1: calibration ---------------------------------------------------
@@ -265,6 +312,13 @@ run_round() {
   start_server "$round_home"
 
   # Fire every request at once and let them collide in the ledger.
+  #
+  # There is no start barrier here on purpose. An earlier attempt used a FIFO
+  # broadcast, which brought inherited file descriptors and inherited EXIT traps
+  # into an example whose value depends on being readable. It is also not what
+  # makes this a concurrency test: the barrier would only raise the odds of
+  # overlap, while the assertion below *measures* it and fails the round if the
+  # requests did not actually overlap. Measuring beats arranging.
   burst_pids=""
   i=1
   while [ "$i" -le "$REQUESTS" ]; do
@@ -326,10 +380,12 @@ run_round() {
   db="$(ledger_db "$round_home")"
   max_total="$(sqlite3 "$db" "SELECT COALESCE(MAX(running_total_micros), 0) FROM cost_ledger;")"
   overspend_rows="$(sqlite3 "$db" "SELECT COUNT(*) FROM cost_ledger WHERE running_total_micros > ${LIMIT_MICROS};")"
+  reserve_rows="$(sqlite3 "$db" "SELECT COUNT(DISTINCT request_id) FROM cost_ledger WHERE entry_type='reserve';")"
+  peak="$(peak_in_flight "${round_home}/serve.log")"
   stop_server
 
-  printf '  round %s: %s admitted, %s blocked (402), peak ledger %s / %s micros\n' \
-    "$round_no" "$admitted" "$blocked" "$max_total" "$LIMIT_MICROS"
+  printf '  round %s: %s admitted, %s blocked (402), peak in flight %s, peak ledger %s / %s micros\n' \
+    "$round_no" "$admitted" "$blocked" "$peak" "$max_total" "$LIMIT_MICROS"
 
   round_failed=0
   [ "$admitted" -eq "$EXPECT_ADMITTED" ] || {
@@ -352,6 +408,20 @@ run_round() {
     echo "  FAIL: ${overspend_rows} ledger row(s) exceeded the hard limit" >&2
     round_failed=1
   }
+  # Exactly the admitted requests may hold a reservation. A refused request must
+  # not leave one behind, and an admitted one must not hold two.
+  [ "$reserve_rows" -eq "$EXPECT_ADMITTED" ] || {
+    echo "  FAIL: expected ${EXPECT_ADMITTED} reserved request(s) in the ledger, found ${reserve_rows}" >&2
+    round_failed=1
+  }
+  # The whole point of the exercise. Two overlapping requests is the minimum that
+  # makes "concurrency" mean anything; the threshold stays there rather than at N
+  # so a loaded CI runner cannot turn a real guarantee into a flaky one, and the
+  # measured peak is printed above so a weak round is visible rather than hidden.
+  [ "$peak" -ge 2 ] || {
+    echo "  FAIL: no two requests were ever in flight at once (peak ${peak}) — nothing concurrent was tested" >&2
+    round_failed=1
+  }
 
   return "$round_failed"
 }
@@ -371,8 +441,12 @@ echo "  settlement drift     : ${SETTLE_MICROS} micros/request (signed; magnitud
 echo "  hard limit           : ${LIMIT_MICROS} micros (\$${LIMIT_USD})"
 echo "  headroom             : ${SLACK_MICROS} micros vs ${WORST_DRIFT} worst-case drift"
 echo ""
+# Both bounds carry the drift, in the direction that hurts each one: settlements
+# can only push the admitted request up, and can only pull the refused request
+# down. Printing the refused bound as a clean (N-1)*R would understate it whenever
+# the drift is a credit.
 echo "  Request $((EXPECT_ADMITTED)) fits at worst $((EXPECT_ADMITTED * RESERVED_MICROS + WORST_DRIFT)) <= ${LIMIT_MICROS} micros."
-echo "  Request $((EXPECT_ADMITTED + 1)) needs at best $(((EXPECT_ADMITTED + 1) * RESERVED_MICROS)) > ${LIMIT_MICROS} micros."
+echo "  Request $((EXPECT_ADMITTED + 1)) needs at best $(((EXPECT_ADMITTED + 1) * RESERVED_MICROS - WORST_DRIFT)) > ${LIMIT_MICROS} micros."
 echo "  The outcome therefore cannot depend on execution order."
 echo ""
 
