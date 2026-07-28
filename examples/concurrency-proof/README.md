@@ -18,7 +18,7 @@ sh examples/concurrency-proof/run.sh
   Request 9 needs at best 9693 > 9154 micros.
   The outcome therefore cannot depend on execution order.
 
-  round 1: 8 admitted, 2 blocked (402), peak ledger 8640 / 9154 micros
+  round 1: 8 admitted, 2 blocked (402), peak in flight 4, peak ledger 8640 / 9154 micros
 
 PASS: 1 round(s), exactly 8 admitted and 2 blocked every time.
 No ledger entry ever exceeded the hard limit.
@@ -61,6 +61,9 @@ Each round runs against a fresh database and asserts:
 3. Every 402 body carries `"type":"budget_exceeded"` and `"retryable":false`.
 4. **No** request returns 429.
 5. No ledger row's running total ever exceeds the hard limit.
+6. Exactly `N-2` requests hold a reservation in the ledger — a refused request leaves none behind,
+   an admitted one does not hold two.
+7. **At least two requests were genuinely in flight at the same time.**
 
 Assertions 3 and 4 matter as much as the count. `402 Payment Required` states a fact about money;
 `429 Too Many Requests` tells the client to try again shortly, which turns a budget stop into a
@@ -73,6 +76,23 @@ detector — sixteen identical prompts is exactly what content-similarity detect
 catch — and the run returned the right *number* of 402s for entirely the wrong reason. Checking the
 body is what caught it. The detector is switched off in the generated config so this test measures
 the ledger and nothing else.
+
+Assertion 7 exists for a subtler version of the same trap. Everything above is deliberately
+order-independent, which means it would all pass unchanged if the requests were served strictly one
+after another — a budget test wearing a concurrency test's name. So the script parses the server's
+own structured log, reconstructs when each request started and finished, and reports the peak number
+in flight; a round where nothing overlapped fails. This was checked by forcing the burst to run
+serially: the counts still came out 8 and 2, and assertion 7 caught it:
+
+```
+round 1: 8 admitted, 2 blocked (402), peak in flight 1, peak ledger 8640 / 9154 micros
+FAIL: no two requests were ever in flight at once (peak 1) — nothing concurrent was tested
+```
+
+The threshold is two rather than `N`, so a loaded CI runner cannot turn a real guarantee into a
+flaky failure. The measured peak is printed on every round, so a weak run is visible instead of
+quietly accepted — on the machine this was developed on, a 10-request burst overlapped 3 to 4 and a
+16-request burst overlapped 10 to 13.
 
 ## Why it is deterministic and not merely lucky
 
@@ -87,8 +107,11 @@ The script removes the coin flip instead of hoping it lands the same way twice:
   settlement to a rounding error — about **3 micros against a 1077-micro reservation**, 0.3%.
 - The limit is set to `(N-2) x reservation + reservation/2`. The half-reservation of headroom is far
   larger than the worst-case total drift, and far smaller than one whole reservation.
-- So request `N-2` fits even if every settlement lands first, and request `N-1` fails to fit even if
-  none of them do. Both bounds are printed before the run.
+- So request `N-2` fits even in its worst case, and request `N-1` fails to fit even in its best one.
+  Each bound moves only in the direction its own sign allows: a surcharge can only raise the running
+  total, so it counts against the request that must fit and does nothing for the one that must not; a
+  credit can only lower it, so the reverse. Both bounds are printed before the run with the drift
+  applied on the side it can actually reach.
 
 Those numbers are **measured on your machine at startup**, not hard-coded — the estimate depends on
 the tokenizer and the pricebook, and both can change. If the measured drift is ever too large for
@@ -105,15 +128,24 @@ point for anyone who wants to run the comparison properly.
   delay... concurrent bursts can temporarily exceed limits"*
   ([spend limits](https://developers.cloudflare.com/ai-gateway/features/spend-limits/)). That is this
   test's exact scenario, named in the vendor's own docs.
-- **LiteLLM** implements pre-call budget reservation backed by Redis, and its tracker carries open
-  reports of budget checks being bypassed
-  ([#26672](https://github.com/BerriAI/litellm/issues/26672),
-  [#27381](https://github.com/BerriAI/litellm/issues/27381)) and of the reservation not covering
-  every scope ([#34101](https://github.com/BerriAI/litellm/issues/34101)).
+- **LiteLLM** implements pre-call budget reservation backed by Redis. Its tracker carries a report of
+  budget checks being bypassed ([#26672](https://github.com/BerriAI/litellm/issues/26672), open as of
+  2026-07-28) and one noting that the reservation does not cover every scope
+  ([#34101](https://github.com/BerriAI/litellm/issues/34101), open) — that same issue records that
+  several other scopes already do reserve atomically, so this is a coverage gap rather than a missing
+  mechanism. A third report we previously cited
+  ([#27381](https://github.com/BerriAI/litellm/issues/27381)) has since been closed.
 
-The architectural difference is not effort or care — it is where the counter lives. A counter in a
-separate service has a window between read and write no matter how fast the service is. A counter
-that is a row in the same transaction as the admission decision has no such window.
+The architectural difference is not that atomicity is impossible elsewhere — it plainly is not.
+Redis executes Lua scripts and `MULTI`/`EXEC` transactions atomically, so a remote counter can do a
+correct read-modify-write, and LiteLLM's reservation is built on exactly that.
+
+The difference is what atomicity *costs* you, and how many places have to agree. Their version needs
+a Redis you deploy, secure, and keep available, and it leaves the spend counter in a different system
+from the record of what was spent — two stores to keep consistent, and a budget that stops being
+enforced the moment the second one is unreachable. Ours is a row in the same transaction as the
+admission decision, in the same file as the ledger it is derived from, with nothing to deploy and
+nothing to reconcile. Same guarantee; one moving part instead of two.
 
 ## Requirements
 
