@@ -105,15 +105,24 @@ point for anyone who wants to run the comparison properly.
   delay... concurrent bursts can temporarily exceed limits"*
   ([spend limits](https://developers.cloudflare.com/ai-gateway/features/spend-limits/)). That is this
   test's exact scenario, named in the vendor's own docs.
-- **LiteLLM** implements pre-call budget reservation backed by Redis, and its tracker carries open
-  reports of budget checks being bypassed
-  ([#26672](https://github.com/BerriAI/litellm/issues/26672),
-  [#27381](https://github.com/BerriAI/litellm/issues/27381)) and of the reservation not covering
-  every scope ([#34101](https://github.com/BerriAI/litellm/issues/34101)).
+- **LiteLLM** implements pre-call budget reservation backed by Redis. Its tracker carries a report of
+  budget checks being bypassed ([#26672](https://github.com/BerriAI/litellm/issues/26672), open as of
+  2026-07-28) and one noting that the reservation does not cover every scope
+  ([#34101](https://github.com/BerriAI/litellm/issues/34101), open) — that same issue records that
+  several other scopes already do reserve atomically, so this is a coverage gap rather than a missing
+  mechanism. A third report we previously cited
+  ([#27381](https://github.com/BerriAI/litellm/issues/27381)) has since been closed.
 
-The architectural difference is not effort or care — it is where the counter lives. A counter in a
-separate service has a window between read and write no matter how fast the service is. A counter
-that is a row in the same transaction as the admission decision has no such window.
+The architectural difference is not that atomicity is impossible elsewhere — it plainly is not.
+Redis executes Lua scripts and `MULTI`/`EXEC` transactions atomically, so a remote counter can do a
+correct read-modify-write, and LiteLLM's reservation is built on exactly that.
+
+The difference is what atomicity *costs* you, and how many places have to agree. Their version needs
+a Redis you deploy, secure, and keep available, and it leaves the spend counter in a different system
+from the record of what was spent — two stores to keep consistent, and a budget that stops being
+enforced the moment the second one is unreachable. Ours is a row in the same transaction as the
+admission decision, in the same file as the ledger it is derived from, with nothing to deploy and
+nothing to reconcile. Same guarantee; one moving part instead of two.
 
 ## Requirements
 
