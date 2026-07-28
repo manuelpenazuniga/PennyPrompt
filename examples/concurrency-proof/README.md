@@ -15,7 +15,7 @@ sh examples/concurrency-proof/run.sh
   hard limit           : 9154 micros ($0.009154)
 
   Request 8 fits at worst 8643 <= 9154 micros.
-  Request 9 needs at best 9666 > 9154 micros.
+  Request 9 needs at best 9693 > 9154 micros.
   The outcome therefore cannot depend on execution order.
 
   round 1: 8 admitted, 2 blocked (402), peak in flight 4, peak ledger 8640 / 9154 micros
@@ -92,7 +92,7 @@ FAIL: no two requests were ever in flight at once (peak 1) — nothing concurren
 The threshold is two rather than `N`, so a loaded CI runner cannot turn a real guarantee into a
 flaky failure. The measured peak is printed on every round, so a weak run is visible instead of
 quietly accepted — on the machine this was developed on, a 10-request burst overlapped 3 to 4 and a
-16-request burst overlapped 10 to 12.
+16-request burst overlapped 10 to 13.
 
 ## Why it is deterministic and not merely lucky
 
@@ -108,9 +108,10 @@ The script removes the coin flip instead of hoping it lands the same way twice:
 - The limit is set to `(N-2) x reservation + reservation/2`. The half-reservation of headroom is far
   larger than the worst-case total drift, and far smaller than one whole reservation.
 - So request `N-2` fits even in its worst case, and request `N-1` fails to fit even in its best one.
-  Each bound carries the drift in the direction that hurts it: settlements can only push the admitted
-  request up (`(N-2)R + drift`), and can only pull the refused request down (`(N-1)R - drift`). Both
-  are printed before the run.
+  Each bound moves only in the direction its own sign allows: a surcharge can only raise the running
+  total, so it counts against the request that must fit and does nothing for the one that must not; a
+  credit can only lower it, so the reverse. Both bounds are printed before the run with the drift
+  applied on the side it can actually reach.
 
 Those numbers are **measured on your machine at startup**, not hard-coded — the estimate depends on
 the tokenizer and the pricebook, and both can change. If the measured drift is ever too large for

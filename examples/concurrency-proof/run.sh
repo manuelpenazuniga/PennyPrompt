@@ -139,7 +139,7 @@ start_server() {
   while [ "$waited" -lt 100 ]; do
     # A bind failure is reported on stdout while the process may still be alive,
     # so check the log as well as the pid.
-    if grep -q "Address already in use" "${server_home}/serve.log" 2>/dev/null; then
+    if grep -qi "address already in use" "${server_home}/serve.log" 2>/dev/null; then
       echo "error: the proxy could not bind its port" >&2
       cat "${server_home}/serve.log" >&2
       exit 1
@@ -218,22 +218,33 @@ ledger_db() {
 # only claiming to assert a concurrency one.
 peak_in_flight() {
   # $1 = path to a --json-log server log
+  #
+  # Timestamps are kept as their original ISO-8601 strings and sorted as text.
+  # These are fixed-width UTC instants, so lexical order is chronological — which
+  # avoids parsing sub-second digits at all, and avoids the bug that converting to
+  # microseconds-of-day would introduce: a run crossing midnight would sort its
+  # later events first.
   awk '
     {
       if (match($0, /"timestamp":"[^"]+"/) == 0) next
       ts = substr($0, RSTART + 13, RLENGTH - 14)
-      t = ((substr(ts, 12, 2) * 3600) + (substr(ts, 15, 2) * 60) + substr(ts, 18, 2)) * 1000000 \
-          + substr(ts, 21, 6)
 
       if (match($0, /"message":"[^"]+"/) == 0) next
       msg = substr($0, RSTART + 11, RLENGTH - 12)
 
-      if (msg == "received") print t, 1
-      else if (msg == "completed" || msg == "failed") print t, -1
+      if (msg == "received") print ts, 1
+      else if (msg == "completed" || msg == "failed") print ts, -1
     }
   ' "$1" \
-    | sort -n -k1,1 -k2,2 \
-    | awk '{ c += $2; if (c > peak) peak = c } END { print peak + 0 }'
+    | LC_ALL=C sort -k1,1 -k2,2n \
+    | awk '
+        # On an exact timestamp tie, -1 sorts before +1, so a span that ends at
+        # the same instant another begins is not counted as an overlap. That is
+        # the conservative reading and the right one here: this number exists to
+        # justify a claim, so it should never round in the claim'"'"'s favour.
+        { c += $2; if (c < 0) c = 0; if (c > peak) peak = c }
+        END { print peak + 0 }
+      '
 }
 
 # --- phase 1: calibration ---------------------------------------------------
@@ -441,12 +452,21 @@ echo "  settlement drift     : ${SETTLE_MICROS} micros/request (signed; magnitud
 echo "  hard limit           : ${LIMIT_MICROS} micros (\$${LIMIT_USD})"
 echo "  headroom             : ${SLACK_MICROS} micros vs ${WORST_DRIFT} worst-case drift"
 echo ""
-# Both bounds carry the drift, in the direction that hurts each one: settlements
-# can only push the admitted request up, and can only pull the refused request
-# down. Printing the refused bound as a clean (N-1)*R would understate it whenever
-# the drift is a credit.
-echo "  Request $((EXPECT_ADMITTED)) fits at worst $((EXPECT_ADMITTED * RESERVED_MICROS + WORST_DRIFT)) <= ${LIMIT_MICROS} micros."
-echo "  Request $((EXPECT_ADMITTED + 1)) needs at best $(((EXPECT_ADMITTED + 1) * RESERVED_MICROS - WORST_DRIFT)) > ${LIMIT_MICROS} micros."
+# Each bound moves only in the direction its own sign allows. A surcharge
+# (positive drift) can only raise the running total, so it can only hurt the
+# request that must fit; a credit (negative drift) can only lower it, so it can
+# only help the request that must not. Using the magnitude for both would state a
+# best case that cannot occur.
+if [ "$SETTLE_MICROS" -gt 0 ]; then
+  ADMIT_WORST=$((EXPECT_ADMITTED * RESERVED_MICROS + SETTLE_MICROS * (EXPECT_ADMITTED - 1)))
+  REFUSE_BEST=$(((EXPECT_ADMITTED + 1) * RESERVED_MICROS))
+else
+  ADMIT_WORST=$((EXPECT_ADMITTED * RESERVED_MICROS))
+  REFUSE_BEST=$(((EXPECT_ADMITTED + 1) * RESERVED_MICROS + SETTLE_MICROS * EXPECT_ADMITTED))
+fi
+
+echo "  Request $((EXPECT_ADMITTED)) fits at worst ${ADMIT_WORST} <= ${LIMIT_MICROS} micros."
+echo "  Request $((EXPECT_ADMITTED + 1)) needs at best ${REFUSE_BEST} > ${LIMIT_MICROS} micros."
 echo "  The outcome therefore cannot depend on execution order."
 echo ""
 
