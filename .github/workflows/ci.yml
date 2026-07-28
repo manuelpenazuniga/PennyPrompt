@@ -46,6 +46,30 @@ jobs:
       - name: Cargo fmt
         run: cargo fmt --all -- --check
 
+  concurrency-proof:
+    name: Concurrency Proof
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache cargo and target
+        uses: Swatinem/rust-cache@v2
+
+      - name: Build release binary
+        run: cargo build --release -p penny-cli --locked
+
+      # Three rounds rather than one: a single round could in principle pass by
+      # coincidence, and the point of this example is that the result does not
+      # depend on how the burst interleaves.
+      - name: Concurrency proof (10 parallel requests, budget for 8)
+        run: sh examples/concurrency-proof/run.sh --rounds 3
+
   installer:
     name: Installer Smoke
     runs-on: ${{ matrix.os }}
